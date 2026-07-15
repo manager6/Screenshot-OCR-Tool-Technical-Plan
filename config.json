@@ -1,0 +1,12 @@
+{
+    "screenshot_hotkey": "<alt>+a",
+    "lang": "ch",
+    "use_gpu": false,
+    "confidence_threshold": 0.5,
+    "recognition_timeout": 5,
+    "auto_start": false,
+    "magnifier_size": 120,
+    "magnifier_scale": 2,
+    "selection_border_color": "#0096FF",
+    "mask_alpha": 0.3
+}
