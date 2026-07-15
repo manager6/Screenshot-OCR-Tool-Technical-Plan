@@ -11,7 +11,6 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-# 通知显示时长（秒）
 _TOAST_DURATION: float = 3.0
 
 
@@ -41,7 +40,7 @@ class Notifier:
         self._lock = threading.Lock()
 
     # ------------------------------------------------------------------
-    # 预定义通知场景（与 FR-013 保持一致）
+    # 预定义通知场景（与 v2 FR-018 保持一致）
     # ------------------------------------------------------------------
 
     def notify_success(self, char_count: int) -> None:
@@ -56,13 +55,9 @@ class Notifier:
         """识别为空通知。"""
         self._notify("未识别到文字", "请检查截图内容")
 
-    def notify_no_image(self) -> None:
-        """剪贴板无图片通知。"""
-        self._notify("请先截图", "使用 Win+Shift+S 截图后再试")
-
-    def notify_already_text(self) -> None:
-        """剪贴板已是文字通知。"""
-        self._notify("剪贴板中已是文字", "无需识别")
+    def notify_screenshot_cancelled(self) -> None:
+        """截图取消通知。"""
+        self._notify("已取消截图", "")
 
     def notify_timeout(self) -> None:
         """识别超时通知。"""
@@ -78,10 +73,7 @@ class Notifier:
         Args:
             fallback: 备用快捷键。
         """
-        self._notify(
-            "快捷键已被占用",
-            f"已自动切换为 {fallback}",
-        )
+        self._notify("快捷键已被占用", f"已自动切换为 {fallback}")
 
     def notify_info(self, title: str, message: str) -> None:
         """通用信息通知。
@@ -108,7 +100,6 @@ class Notifier:
                 daemon=True,
             ).start()
         except Exception:
-            # 极端情况：线程都无法创建时，静默失败
             pass
 
     def _do_notify(self, title: str, message: str) -> None:
@@ -127,5 +118,6 @@ class Notifier:
         except ImportError:
             logger.debug("plyer 不可用，跳过通知: %s — %s", title, message)
         except Exception:
-            # plyer 通知失败不影响主流程
-            logger.debug("系统通知发送失败: %s — %s", title, message, exc_info=True)
+            logger.debug(
+                "系统通知发送失败: %s — %s", title, message, exc_info=True
+            )

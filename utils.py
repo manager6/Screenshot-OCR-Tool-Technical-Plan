@@ -1,16 +1,22 @@
 # -*- coding: utf-8 -*-
-"""工具函数模块 —— 资源路径处理与日志配置。
+"""工具函数模块 —— 资源路径处理、日志配置、DPI 缩放处理。
 
-提供 PyInstaller 打包环境下的资源文件路径解析，以及统一的
-日志配置（按日期轮转，单文件 ≤10MB，保留 3 个备份）。
+提供 PyInstaller 打包环境下的资源文件路径解析，统一的日志配置
+（按日期轮转，单文件 ≤10MB，保留 3 个备份），以及 Windows DPI 缩放
+坐标转换函数。
 """
 
+import ctypes
 import logging
 import os
 import sys
 from logging.handlers import RotatingFileHandler
-from typing import Optional
+from typing import Optional, Tuple
 
+
+# ------------------------------------------------------------------
+# 资源路径
+# ------------------------------------------------------------------
 
 def get_resource_path(relative_path: str) -> str:
     """获取资源文件的绝对路径，兼容开发环境和 PyInstaller 打包环境。
@@ -27,6 +33,10 @@ def get_resource_path(relative_path: str) -> str:
         base_path = os.path.abspath(".")
     return os.path.join(base_path, relative_path)
 
+
+# ------------------------------------------------------------------
+# 日志
+# ------------------------------------------------------------------
 
 def setup_logging(
     log_dir: Optional[str] = None,
@@ -56,21 +66,18 @@ def setup_logging(
     root_logger = logging.getLogger()
     root_logger.setLevel(logging.DEBUG)
 
-    # 避免重复添加 handler
     if root_logger.handlers:
         return root_logger
 
-    # 控制台 handler —— DEBUG 级别（仅开发环境有效）
     console_handler = logging.StreamHandler(sys.stdout)
     console_handler.setLevel(level)
     console_handler.setFormatter(formatter)
     root_logger.addHandler(console_handler)
 
-    # 文件 handler —— INFO 及以上写入日志文件
     log_file = os.path.join(log_dir, "screenocr.log")
     file_handler = RotatingFileHandler(
         log_file,
-        maxBytes=10 * 1024 * 1024,  # 10 MB
+        maxBytes=10 * 1024 * 1024,
         backupCount=3,
         encoding="utf-8",
     )
@@ -79,3 +86,64 @@ def setup_logging(
     root_logger.addHandler(file_handler)
 
     return root_logger
+
+
+# ------------------------------------------------------------------
+# DPI 缩放处理（§6.4）
+# ------------------------------------------------------------------
+
+def get_screen_scale_factor() -> float:
+    """获取 Windows 屏幕 DPI 缩放比例。
+
+    tkinter 获取的坐标是缩放后的逻辑坐标，而 PIL.ImageGrab.grab()
+    需要物理像素坐标。此函数返回逻辑像素到物理像素的缩放倍数。
+
+    Returns:
+        缩放因子（1.0 = 100%, 1.25 = 125%, 1.5 = 150%）。
+    """
+    try:
+        user32 = ctypes.windll.user32
+        user32.SetProcessDPIAware()
+
+        hdc = user32.GetDC(0)
+        # DESKTOPHORZRES (118) / DESKTOPVERTRES (117)
+        real_width = ctypes.windll.gdi32.GetDeviceCaps(hdc, 118)
+        real_height = ctypes.windll.gdi32.GetDeviceCaps(hdc, 117)
+        user32.ReleaseDC(0, hdc)
+
+        screen_width = user32.GetSystemMetrics(0)
+        screen_height = user32.GetSystemMetrics(1)
+
+        if screen_width == 0:
+            return 1.0
+        return real_width / screen_width
+    except Exception:
+        return 1.0
+
+
+def logical_to_physical(x: int, y: int, scale: float) -> Tuple[int, int]:
+    """将逻辑坐标（tkinter 获取）转换为物理像素坐标。
+
+    Args:
+        x: 逻辑 x 坐标。
+        y: 逻辑 y 坐标。
+        scale: DPI 缩放因子。
+
+    Returns:
+        (physical_x, physical_y) 物理像素坐标。
+    """
+    return int(x * scale), int(y * scale)
+
+
+def physical_to_logical(x: int, y: int, scale: float) -> Tuple[int, int]:
+    """将物理像素坐标转换为逻辑坐标。
+
+    Args:
+        x: 物理 x 坐标。
+        y: 物理 y 坐标。
+        scale: DPI 缩放因子。
+
+    Returns:
+        (logical_x, logical_y) 逻辑坐标。
+    """
+    return int(x / scale), int(y / scale)

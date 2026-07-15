@@ -1,11 +1,9 @@
 # -*- coding: utf-8 -*-
-"""剪贴板处理模块 —— 单元测试。
+"""剪贴板处理模块 —— 单元测试（v2）。
 
 覆盖场景：
-- 读取图片 / 文本 / 空剪贴板
+- 剪贴板文本写入成功 / 重试 / 全部失败
 - 图片预处理（缩放、灰度）
-- 剪贴板写入重试
-- 内容类型判断
 """
 
 import os
@@ -15,10 +13,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 from PIL import Image
 
-# 确保项目根目录在 sys.path 中
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import clipboard_handler
 from clipboard_handler import ClipboardHandler
 
 
@@ -37,86 +33,6 @@ def handler() -> ClipboardHandler:
 def sample_image() -> Image.Image:
     """创建一个 400x300 的简单 RGB 测试图片。"""
     return Image.new("RGB", (400, 300), color=(255, 255, 255))
-
-
-class TestGetImage:
-    """剪贴板图片读取测试。"""
-
-    def test_get_image_no_image(self, handler: ClipboardHandler) -> None:
-        """剪贴板不含图片时应返回 None。"""
-        with patch.object(clipboard_handler.ImageGrab, "grabclipboard", return_value=None):
-            result = handler.get_image()
-            assert result is None
-
-    def test_get_image_returns_rgb(
-        self, handler: ClipboardHandler, sample_image: Image.Image
-    ) -> None:
-        """获取的图片应转换为 RGB 模式。"""
-        rgba_image = sample_image.convert("RGBA")
-        with patch.object(
-            clipboard_handler.ImageGrab, "grabclipboard", return_value=rgba_image
-        ):
-            result = handler.get_image()
-            assert result is not None
-            assert result.mode == "RGB"
-
-    def test_get_image_already_rgb(
-        self, handler: ClipboardHandler, sample_image: Image.Image
-    ) -> None:
-        """已为 RGB 模式的图片原样返回。"""
-        with patch.object(
-            clipboard_handler.ImageGrab, "grabclipboard", return_value=sample_image
-        ):
-            result = handler.get_image()
-            assert result is not None
-            assert result.mode == "RGB"
-
-    def test_get_image_exception(self, handler: ClipboardHandler) -> None:
-        """读取异常时应返回 None。"""
-        with patch.object(
-            clipboard_handler.ImageGrab,
-            "grabclipboard",
-            side_effect=OSError("clipboard error"),
-        ):
-            result = handler.get_image()
-            assert result is None
-
-
-class TestGetText:
-    """剪贴板文本读取测试。"""
-
-    def test_get_text_with_content(self, handler: ClipboardHandler) -> None:
-        """剪贴板有文本时应返回字符串。"""
-        # pyperclip 在 get_text() 内部被 import，patch sys.modules
-        mock_pyperclip = MagicMock()
-        mock_pyperclip.paste.return_value = "Hello World"
-        with patch.dict("sys.modules", pyperclip=mock_pyperclip):
-            result = handler.get_text()
-            assert result == "Hello World"
-
-    def test_get_text_empty_string(self, handler: ClipboardHandler) -> None:
-        """剪贴板文本为空字符串时应返回 None。"""
-        mock_pyperclip = MagicMock()
-        mock_pyperclip.paste.return_value = ""
-        with patch.dict("sys.modules", pyperclip=mock_pyperclip):
-            result = handler.get_text()
-            assert result is None
-
-    def test_get_text_whitespace_only(self, handler: ClipboardHandler) -> None:
-        """纯空白字符应返回 None。"""
-        mock_pyperclip = MagicMock()
-        mock_pyperclip.paste.return_value = "   \n  "
-        with patch.dict("sys.modules", pyperclip=mock_pyperclip):
-            result = handler.get_text()
-            assert result is None
-
-    def test_get_text_exception(self, handler: ClipboardHandler) -> None:
-        """读取异常时应返回 None。"""
-        mock_pyperclip = MagicMock()
-        mock_pyperclip.paste.side_effect = RuntimeError("pyperclip error")
-        with patch.dict("sys.modules", pyperclip=mock_pyperclip):
-            result = handler.get_text()
-            assert result is None
 
 
 class TestCopyText:
@@ -172,7 +88,6 @@ class TestPreprocessImage:
         max_w, max_h = handler.max_image_size
         assert result.size[0] <= max_w
         assert result.size[1] <= max_h
-        # 宽高比应保持
         original_ratio = 3840 / 2160
         new_ratio = result.size[0] / result.size[1]
         assert abs(original_ratio - new_ratio) < 0.01
@@ -184,28 +99,6 @@ class TestPreprocessImage:
             preprocess_gray=True,
         )
         result = handler.preprocess_image(sample_image)
-        # 灰度化后再转回 RGB，所有像素的 R=G=B
         pixels = list(result.getdata())
-        for r, g, b in pixels[:10]:  # 抽样检查
+        for r, g, b in pixels[:10]:
             assert r == g == b
-
-
-class TestGetContentType:
-    """剪贴板内容类型判断测试。"""
-
-    def test_content_type_image(self, handler: ClipboardHandler) -> None:
-        """含图片的剪贴板应返回 'image'。"""
-        with patch.object(handler, "get_image", return_value=Image.new("RGB", (1, 1))):
-            assert handler.get_content_type() == "image"
-
-    def test_content_type_text(self, handler: ClipboardHandler) -> None:
-        """含文本的剪贴板应返回 'text'。"""
-        with patch.object(handler, "get_image", return_value=None):
-            with patch.object(handler, "get_text", return_value="hello"):
-                assert handler.get_content_type() == "text"
-
-    def test_content_type_empty(self, handler: ClipboardHandler) -> None:
-        """空剪贴板应返回 'empty'。"""
-        with patch.object(handler, "get_image", return_value=None):
-            with patch.object(handler, "get_text", return_value=None):
-                assert handler.get_content_type() == "empty"

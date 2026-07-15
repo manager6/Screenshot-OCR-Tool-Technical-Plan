@@ -9,36 +9,40 @@ import json
 import logging
 import os
 from threading import Lock
-from typing import Any, List, Optional, Union
+from typing import Any, Optional
 
 from utils import get_resource_path
 
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# 默认配置（与 FR-018 表格保持一致）
+# 默认配置（与 FR-023 表格保持一致）
 # ---------------------------------------------------------------------------
 DEFAULT_CONFIG: dict[str, Any] = {
-    "hotkey": "<alt>+v",
+    "screenshot_hotkey": "<alt>+a",
     "lang": "ch",
     "use_gpu": False,
-    "preprocess_gray": False,
-    "max_image_size": [1920, 1080],
     "confidence_threshold": 0.5,
     "recognition_timeout": 5,
     "auto_start": False,
+    "magnifier_size": 120,
+    "magnifier_scale": 2,
+    "selection_border_color": "#0096FF",
+    "mask_alpha": 0.3,
 }
 
 # 配置项校验规则（key → 期望类型）
 _CONFIG_SCHEMA: dict[str, Any] = {
-    "hotkey": str,
+    "screenshot_hotkey": str,
     "lang": str,
     "use_gpu": bool,
-    "preprocess_gray": bool,
-    "max_image_size": list,
     "confidence_threshold": (int, float),
     "recognition_timeout": (int, float),
     "auto_start": bool,
+    "magnifier_size": int,
+    "magnifier_scale": (int, float),
+    "selection_border_color": str,
+    "mask_alpha": (int, float),
 }
 
 
@@ -164,7 +168,7 @@ class ConfigManager:
         """
         expected = _CONFIG_SCHEMA.get(key)
         if expected is None:
-            return  # 未知 key 放行
+            return
 
         types: tuple[type, ...] = (
             expected if isinstance(expected, tuple) else (expected,)

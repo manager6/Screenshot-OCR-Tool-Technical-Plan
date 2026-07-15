@@ -1,8 +1,10 @@
 # -*- coding: utf-8 -*-
-"""截图OCR工具 —— 程序入口。
+"""截图OCR工具 v2 —— 程序入口。
 
-初始化日志、配置、OCR 引擎、快捷键监听、系统托盘，并编排
-各模块间的回调联动。遵循单文件启动、全后台线程、优雅退出的设计。
+内置截图模式：Alt+A → 全屏遮罩层 → 拖拽选框 → Enter 确认 / Esc 取消
+→ OCR 识别 → 剪贴板 → 通知。
+
+遵循单文件启动、全后台线程、优雅退出的设计。
 """
 
 import logging
@@ -16,22 +18,22 @@ from config import ConfigManager
 from hotkey_listener import HotkeyListener
 from notifier import Notifier
 from ocr_engine import OCREngine
+from screenshot_overlay import ScreenshotOverlay
 from tray_icon import TrayIcon
 from utils import get_resource_path, setup_logging
 
 logger: Optional[logging.Logger] = None
 
-# 连续异常计数器锁
 _exception_lock = threading.Lock()
 _consecutive_errors: int = 0
 _MAX_CONSECUTIVE_ERRORS: int = 3
 
 
 class AppController:
-    """应用程序主控制器。
+    """应用程序主控制器（v2）。
 
-    负责初始化并协调所有业务模块：配置、通知、OCR引擎、
-    剪贴板处理、快捷键监听和系统托盘。
+    负责初始化并协调所有业务模块：
+    配置、通知、OCR引擎、剪贴板、快捷键、截图遮罩层、系统托盘。
     """
 
     def __init__(self) -> None:
@@ -53,55 +55,50 @@ class AppController:
         )
 
         # ---- 剪贴板处理器 ----
-        max_size = self.config.get("max_image_size") or [1920, 1080]
-        preprocess_gray = self.config.get("preprocess_gray") or False
         self.clipboard = ClipboardHandler(
-            max_image_size=tuple(max_size),
-            preprocess_gray=preprocess_gray,
+            max_image_size=(1920, 1080),
+            preprocess_gray=False,
         )
 
         # ---- 快捷键监听 ----
         self.hotkey = HotkeyListener(
             config=self.config,
             notifier=self.notifier,
-            on_trigger=self._on_hotkey_triggered,
+            on_trigger=self._on_screenshot_triggered,
         )
 
         # ---- 系统托盘 ----
         self.tray = TrayIcon(
             config=self.config,
             notifier=self.notifier,
-            on_recognize=self._run_recognition,
+            on_screenshot=self._on_screenshot_triggered,
             on_pause_toggle=self._on_pause_toggle,
             on_exit=self._shutdown,
         )
 
         # ---- 状态标志 ----
         self._shutting_down = threading.Event()
-        self._recognition_lock = threading.Lock()
-        self._recognition_in_progress = False
+        self._screenshot_lock = threading.Lock()
+        self._ocr_ready = threading.Event()
 
     # ------------------------------------------------------------------
     # 启动 / 关闭
     # ------------------------------------------------------------------
 
     def run(self) -> None:
-        """启动应用程序：加载 OCR 模型 → 启动快捷键 → 进入托盘主循环。"""
+        """启动应用程序：后台加载 OCR → 启动快捷键 → 进入托盘主循环。"""
         global logger
 
-        # 1. 在后台线程初始化 OCR 模型
         threading.Thread(
             target=self._init_ocr_background,
             daemon=True,
         ).start()
 
-        # 2. 在后台线程启动快捷键监听（pynput 需要自己的线程）
         threading.Thread(
             target=self._start_hotkey_safe,
             daemon=True,
         ).start()
 
-        # 3. 运行系统托盘（阻塞主线程）
         self.tray.run()
 
     # ------------------------------------------------------------------
@@ -113,11 +110,11 @@ class AppController:
         try:
             logger.info("正在加载 OCR 模型（后台）...")
             self.ocr_engine.initialize()
+            self._ocr_ready.set()
             logger.info("OCR 模型加载完成")
         except Exception as exc:
             logger.error("OCR 引擎初始化失败: %s", exc, exc_info=True)
             self.notifier.notify_init_failed()
-            # 初始化失败后优雅退出
             self._shutdown()
 
     def _start_hotkey_safe(self) -> None:
@@ -131,13 +128,6 @@ class AppController:
     # 内部：回调
     # ------------------------------------------------------------------
 
-    def _on_hotkey_triggered(self) -> None:
-        """快捷键触发回调 —— 派发给工作线程。"""
-        threading.Thread(
-            target=self._run_recognition,
-            daemon=True,
-        ).start()
-
     def _on_pause_toggle(self, paused: bool) -> None:
         """暂停/恢复快捷键切换回调。"""
         if paused:
@@ -145,98 +135,105 @@ class AppController:
         else:
             self.hotkey.resume()
 
-    # ------------------------------------------------------------------
-    # 内部：核心识别流程
-    # ------------------------------------------------------------------
+    def _on_screenshot_triggered(self) -> None:
+        """快捷键触发 / 托盘菜单触发 → 进入截图模式。
 
-    def _run_recognition(self) -> None:
-        """执行完整的"读剪贴板 → OCR → 写回剪贴板 → 通知"流程。
-
-        此方法在独立的后台线程中执行，确保不阻塞快捷键监听和托盘。
+        在后台线程中执行，避免阻塞快捷键监听和托盘。
         """
+        threading.Thread(
+            target=self._run_screenshot_pipeline,
+            daemon=True,
+        ).start()
+
+    # ------------------------------------------------------------------
+    # 内部：截图 → OCR → 剪贴板流水线
+    # ------------------------------------------------------------------
+
+    def _run_screenshot_pipeline(self) -> None:
+        """完整的截图 → OCR → 写入剪贴板 → 通知流程。"""
         # 防止重复触发
-        if self._recognition_lock.locked():
-            logger.debug("上一次识别仍在进行中，忽略本次触发")
+        if self._screenshot_lock.locked():
+            logger.debug("上一次截图仍在进行中，忽略本次触发")
             return
 
-        with self._recognition_lock:
+        with self._screenshot_lock:
             try:
-                self._do_recognition()
+                self._do_screenshot_pipeline()
             except Exception as exc:
-                logger.exception("识别流程异常: %s", exc)
+                logger.exception("截图识别流程异常: %s", exc)
                 self._record_error()
 
-    def _do_recognition(self) -> None:
-        """识别流程的核心逻辑。"""
+    def _do_screenshot_pipeline(self) -> None:
+        """截图识别流水线的核心逻辑。"""
         global _consecutive_errors
 
-        self.tray.set_state_loading()
+        # 1. 暂停快捷键，避免截图模式下重复触发
+        self.hotkey.pause()
+        self.tray.set_state_screenshot()
 
-        # 1. 判断剪贴板内容类型
-        content_type = self.clipboard.get_content_type()
-
-        if content_type == "text":
-            self.tray.set_state_normal()
-            self.notifier.notify_already_text()
-            return
-
-        if content_type == "empty":
-            self.tray.set_state_normal()
-            self.notifier.notify_no_image()
-            return
-
-        # 2. 读取图片
-        image = self.clipboard.get_image()
-        if image is None:
-            self.tray.set_state_normal()
-            self.notifier.notify_no_image()
-            return
-
-        # 3. 预处理
-        image = self.clipboard.preprocess_image(image)
-
-        # 4. OCR 识别
-        timeout = self.config.get("recognition_timeout") or 5
         try:
-            text, confidence = self.ocr_engine.recognize(
-                image,
-                timeout=float(timeout),
-            )
-        except TimeoutError:
-            self.tray.set_state_normal()
-            self.notifier.notify_timeout()
-            self._record_error()
-            return
-        except RuntimeError as exc:
-            self.tray.set_state_error()
-            self.notifier.notify_init_failed()
-            logger.error("OCR 引擎异常: %s", exc)
-            self._record_error()
-            return
+            # 2. 进入截图模式
+            config_dict = self.config.get_all()
+            overlay = ScreenshotOverlay(config_dict)
+            image = overlay.run()
 
-        # 5. 判断结果
-        if not text or not text.strip():
-            self.tray.set_state_normal()
-            self.notifier.notify_no_text()
-            with _exception_lock:
-                _consecutive_errors = 0
-            return
+            if image is None:
+                # 用户取消
+                self.tray.set_state_normal()
+                self.notifier.notify_screenshot_cancelled()
+                logger.info("截图已取消")
+                return
 
-        # 6. 写入剪贴板
-        success = self.clipboard.copy_text(text)
+            # 3. 预处理
+            image = self.clipboard.preprocess_image(image)
 
-        if success:
-            char_count = len(text)
-            self.tray.set_state_normal()
-            self.notifier.notify_success(char_count)
-            logger.info("识别成功：%d 字符已写入剪贴板", char_count)
-            with _exception_lock:
-                _consecutive_errors = 0
-        else:
-            # 写入失败，写入临时文件作为备选
-            self.tray.set_state_error()
-            self._save_fallback_text(text)
-            self._record_error()
+            # 4. OCR 识别
+            self.tray.set_state_loading()
+            timeout = self.config.get("recognition_timeout") or 5
+
+            try:
+                text, _confidence = self.ocr_engine.recognize(
+                    image,
+                    timeout=float(timeout),
+                )
+            except TimeoutError:
+                self.tray.set_state_normal()
+                self.notifier.notify_timeout()
+                self._record_error()
+                return
+            except RuntimeError as exc:
+                self.tray.set_state_error()
+                self.notifier.notify_init_failed()
+                logger.error("OCR 引擎异常: %s", exc)
+                self._record_error()
+                return
+
+            # 5. 判断结果
+            if not text or not text.strip():
+                self.tray.set_state_normal()
+                self.notifier.notify_no_text()
+                with _exception_lock:
+                    _consecutive_errors = 0
+                return
+
+            # 6. 写入剪贴板
+            success = self.clipboard.copy_text(text)
+
+            if success:
+                char_count = len(text)
+                self.tray.set_state_normal()
+                self.notifier.notify_success(char_count)
+                logger.info("识别成功：%d 字符已写入剪贴板", char_count)
+                with _exception_lock:
+                    _consecutive_errors = 0
+            else:
+                self.tray.set_state_error()
+                self._save_fallback_text(text)
+                self._record_error()
+
+        finally:
+            # 恢复快捷键
+            self.hotkey.resume()
 
     # ------------------------------------------------------------------
     # 内部：异常恢复
@@ -282,7 +279,6 @@ class AppController:
         logger.info("正在关闭程序...")
         self.hotkey.stop()
         self.tray.stop()
-        # 强制退出以清理所有子线程
         sys.exit(0)
 
 
@@ -294,17 +290,14 @@ def main() -> None:
     """应用程序主入口。"""
     global logger
 
-    # 日志初始化
     logger = setup_logging()
 
     logger.info("=" * 50)
-    logger.info("截图OCR工具 启动")
+    logger.info("截图OCR工具 v2 启动")
     logger.info("=" * 50)
 
-    # 确保当前工作目录为 exe/脚本所在目录
     os.chdir(os.path.dirname(os.path.abspath(sys.argv[0])))
 
-    # 创建并运行主控制器
     app = AppController()
     app.run()
 

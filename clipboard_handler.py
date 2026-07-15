@@ -1,21 +1,24 @@
 # -*- coding: utf-8 -*-
 """剪贴板处理模块。
 
-负责从系统剪贴板读取图片/文本、判断内容类型、图片预处理、
-以及将识别结果写回剪贴板。所有剪贴板操作均包含完整的异常处理。
+负责将 OCR 识别结果写入系统剪贴板，以及图片预处理。
+所有操作均包含完整的异常处理。
+
+v2: 移除了从剪贴板读取图片/文本的方法（改为内置截图），
+    仅保留写入和预处理功能。
 """
 
 import logging
 import time
-from typing import Optional, Tuple
+from typing import Tuple
 
-from PIL import Image, ImageGrab
+from PIL import Image
 
 logger = logging.getLogger(__name__)
 
 
 class ClipboardHandler:
-    """系统剪贴板读写封装。
+    """系统剪贴板写入 + 图片预处理封装。
 
     Attributes:
         max_image_size: 图片最大尺寸（宽, 高），超出时等比缩放。
@@ -47,52 +50,6 @@ class ClipboardHandler:
     # ------------------------------------------------------------------
     # 公开 API
     # ------------------------------------------------------------------
-
-    def get_image(self) -> Optional[Image.Image]:
-        """从剪贴板读取图片。
-
-        Returns:
-            PIL Image 对象（RGB 模式）；若剪贴板不含图片则返回 None。
-        """
-        try:
-            img = ImageGrab.grabclipboard()
-        except Exception as exc:
-            logger.error("读取剪贴板图片异常: %s", exc, exc_info=True)
-            return None
-
-        if img is None:
-            return None
-
-        if not isinstance(img, Image.Image):
-            # 可能获取到文件路径列表或其他非 Image 对象
-            return None
-
-        # 统一转换为 RGB 模式
-        if img.mode != "RGB":
-            try:
-                img = img.convert("RGB")
-            except Exception as exc:
-                logger.error("图片格式转换失败（mode=%s）: %s", img.mode, exc)
-                return None
-
-        return img
-
-    def get_text(self) -> Optional[str]:
-        """从剪贴板读取文本内容。
-
-        Returns:
-            剪贴板中的文本；若剪贴板不含文本或读取失败则返回 None。
-        """
-        try:
-            import pyperclip  # type: ignore[import-untyped]
-
-            text: str = pyperclip.paste()
-            if text and isinstance(text, str) and text.strip():
-                return text
-            return None
-        except Exception as exc:
-            logger.error("读取剪贴板文本异常: %s", exc, exc_info=True)
-            return None
 
     def copy_text(self, text: str) -> bool:
         """将文本写入剪贴板，失败时最多重试 retry_count 次。
@@ -137,7 +94,6 @@ class ClipboardHandler:
         width, height = image.size
         max_w, max_h = self.max_image_size
 
-        # 尺寸等比压缩
         if width > max_w or height > max_h:
             ratio = min(max_w / width, max_h / height)
             new_size = (int(width * ratio), int(height * ratio))
@@ -147,7 +103,6 @@ class ClipboardHandler:
             except Exception as exc:
                 logger.warning("图片缩放失败，使用原始尺寸: %s", exc)
 
-        # 可选灰度化
         if self.preprocess_gray:
             try:
                 image = image.convert("L").convert("RGB")
@@ -156,17 +111,3 @@ class ClipboardHandler:
                 logger.warning("灰度化失败，使用原始图片: %s", exc)
 
         return image
-
-    def get_content_type(self) -> str:
-        """判断当前剪贴板内容类型。
-
-        Returns:
-            "image" | "text" | "empty"
-        """
-        img = self.get_image()
-        if img is not None:
-            return "image"
-        text = self.get_text()
-        if text is not None:
-            return "text"
-        return "empty"

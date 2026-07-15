@@ -3,6 +3,8 @@
 
 基于 pynput 实现全局快捷键注册与热键触发回调。支持暂停/恢复、
 快捷键冲突时的备用快捷键切换，以及线程安全的状态管理。
+
+v2: 快捷键默认值改为 Alt+A，触发截图模式而非直接 OCR。
 """
 
 import logging
@@ -14,11 +16,10 @@ from notifier import Notifier
 
 logger = logging.getLogger(__name__)
 
-# 备用快捷键列表（当前快捷键冲突时依次尝试）
 _FALLBACK_HOTKEYS = [
     "<alt>+b",
-    "<alt>+x",
-    "<ctrl>+alt+v",
+    "<alt>+s",
+    "<ctrl>+alt+a",
     "<ctrl>+alt+b",
 ]
 
@@ -27,13 +28,12 @@ class HotkeyListener:
     """全局快捷键监听器。
 
     使用 pynput.keyboard.GlobalHotKeys 注册全局热键。
-    通过内部事件标志控制暂停/恢复，所有回调在主线程之外的安全线程中执行。
+    通过内部事件标志控制暂停/恢复。
 
     Attributes:
-        config: ConfigManager 实例，读写 hotkey 配置。
+        config: ConfigManager 实例，读写 screenshot_hotkey 配置。
         notifier: Notifier 实例，用于冲突提醒。
         on_trigger: 快捷键触发时的回调函数。
-        _paused: 是否已暂停快捷键监听。
     """
 
     def __init__(
@@ -47,7 +47,7 @@ class HotkeyListener:
         Args:
             config: 配置管理器。
             notifier: 系统通知器。
-            on_trigger: 热键触发时的回调（在主线程调用，应快速返回）。
+            on_trigger: 热键触发时的回调（应在独立线程中执行）。
         """
         self.config: ConfigManager = config
         self.notifier: Notifier = notifier
@@ -64,19 +64,18 @@ class HotkeyListener:
     def start(self) -> None:
         """启动快捷键监听（阻塞当前线程）。
 
-        注册由 config.json 中 hotkey 字段指定的快捷键组合。
-        若注册失败尝试备用快捷键。此方法会阻塞直到 stop() 被调用。
+        注册由 config.json 中 screenshot_hotkey 字段指定的快捷键。
+        若注册失败尝试备用快捷键。
         """
-        hotkey: str = self.config.get("hotkey") or "<alt>+v"
+        hotkey: str = self.config.get("screenshot_hotkey") or "<alt>+a"
         registered = self._try_register(hotkey)
 
         if not registered:
-            # 尝试备用快捷键
             for fallback in _FALLBACK_HOTKEYS:
                 logger.warning("快捷键 %s 注册失败，尝试备用: %s", hotkey, fallback)
                 registered = self._try_register(fallback)
                 if registered:
-                    self.config.set("hotkey", fallback)
+                    self.config.set("screenshot_hotkey", fallback)
                     self.notifier.notify_hotkey_conflict(fallback)
                     hotkey = fallback
                     break
@@ -90,7 +89,7 @@ class HotkeyListener:
             return
 
         self._running = True
-        logger.info("快捷键监听已启动: %s", hotkey)
+        logger.info("截图快捷键监听已启动: %s", hotkey)
 
         try:
             with self._listener as listener:
@@ -111,7 +110,7 @@ class HotkeyListener:
         logger.info("快捷键监听已停止")
 
     def pause(self) -> None:
-        """暂停快捷键响应（热键注册不释放，但触发回调不执行）。"""
+        """暂停快捷键响应。"""
         self._paused.set()
         logger.info("快捷键已暂停")
 
@@ -138,7 +137,7 @@ class HotkeyListener:
         """尝试注册指定的快捷键组合。
 
         Args:
-            hotkey: pynput 格式的快捷键字符串（如 "<alt>+v"）。
+            hotkey: pynput 格式的快捷键字符串（如 "<alt>+a"）。
 
         Returns:
             True 表示注册成功。
@@ -151,23 +150,18 @@ class HotkeyListener:
 
         try:
             self._listener = keyboard.GlobalHotKeys({hotkey: self._on_hotkey})
-            # 不在此处 start() —— 由 start() 方法通过 with 语句统一管理
             return True
         except Exception as exc:
             logger.error("注册快捷键 %s 失败: %s", hotkey, exc)
             return False
 
     def _on_hotkey(self) -> None:
-        """热键触发时的内部回调。
-
-        在 pynput 的监听线程中调用，因此需要检查暂停状态后
-        将回调委托给外部 on_trigger（外部应再派发给工作线程）。
-        """
+        """热键触发时的内部回调。"""
         if self._paused.is_set():
             logger.debug("快捷键已暂停，忽略触发")
             return
 
-        logger.debug("快捷键触发")
+        logger.debug("截图快捷键触发")
         try:
             self.on_trigger()
         except Exception as exc:
