@@ -1,0 +1,8 @@
+# -*- coding: utf-8 -*-
+# 截图OCR工具 —— 开发依赖
+
+-r requirements.txt
+
+pytest==9.1.1
+pytest-cov==7.1.0
+pytest-timeout==2.4.0
