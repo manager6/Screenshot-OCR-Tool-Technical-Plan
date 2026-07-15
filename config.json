@@ -1,0 +1,10 @@
+{
+    "hotkey": "<alt>+v",
+    "lang": "ch",
+    "use_gpu": false,
+    "preprocess_gray": false,
+    "max_image_size": [1920, 1080],
+    "confidence_threshold": 0.5,
+    "recognition_timeout": 5,
+    "auto_start": false
+}

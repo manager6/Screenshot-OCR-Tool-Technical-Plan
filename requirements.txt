@@ -1,0 +1,11 @@
+# -*- coding: utf-8 -*-
+# 截图OCR工具 —— 生产依赖
+# 版本基于当前 Python 3.14 + Windows 11 环境实际安装
+
+pynput==1.8.2
+Pillow==12.3.0
+easyocr==1.7.2
+pyperclip==1.11.0
+plyer==2.1.0
+pystray==0.19.5
+pyinstaller==6.21.0
